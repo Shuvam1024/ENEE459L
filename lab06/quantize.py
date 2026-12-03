@@ -286,6 +286,57 @@ def precision_row(model_name: str, config: Mapping[str, Any],
     }
 
 
+
+def sweep_precisions(
+    model: Mapping[str, Any],
+    configs: Sequence[Mapping[str, Any]],
+) -> tuple[dict, ...]:
+    """Evaluate each quantization config against the same unquantized tensors.
+
+    Every row comes from `precision_row` on a fresh copy of the model's original
+    weights. Labels must be unique. An empty config list, or a model with no
+    activation samples, raises `TensorError`.
+    """
+    tensors = list(model["tensors"])
+    activations = model.get("activations")
+    if activations is None or len(tuple(activations)) == 0:
+        raise TensorError(
+            "model has no activation samples; no INT8 build can be calibrated "
+            "without them."
+        )
+    acts = tuple(activations)
+    all_values = tuple(v for s in acts for v in s.data)
+
+    rows: list[dict] = []
+    seen: set[str] = set()
+    for config in configs:
+        label = config.get("label")
+        if not label:
+            label = config.get("precision", "")
+        label = str(label) if label is not None else ""
+        if label in seen:
+            raise TensorError(f"duplicate configuration label {label!r}")
+        seen.add(label)
+        # precision_row requires a non-empty label; ensure the config carries one
+        cfg = dict(config)
+        if not cfg.get("label"):
+            cfg["label"] = label
+        policy = cfg.get("calibration", "all")
+        calibration_values = select_calibration(acts, policy)
+        rows.append(
+            precision_row(
+                model_name=str(model["name"]),
+                config=cfg,
+                tensors=tensors,
+                calibration_values=calibration_values,
+                all_values=all_values,
+            )
+        )
+    if not rows:
+        raise TensorError("configs is empty; a sweep needs at least one row.")
+    return tuple(rows)
+
+
 def pareto_front(points: Sequence[Mapping[str, Any]],
                  objectives: Mapping[str, float]) -> tuple[int, ...]:
     pts = list(points)
